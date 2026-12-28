@@ -1,5 +1,6 @@
 name: "Yggdrasil (persistent)"
-version: "0.1.0"
+version: "0.2.0"
+# Slug NICHT mehr aendern: HA behandelt das als neues Addon mit leerem /data (= neue IP)
 slug: ha_yggdrasil
 description: >-
   Verbindet Home Assistant mit dem Yggdrasil-Overlay-Netzwerk (feste IPv6-Adresse,
@@ -22,6 +23,9 @@ privileged:
 options:
   regenerate_config: false
   allowed_port: 8123
+  peers: []
 schema:
   regenerate_config: bool
   allowed_port: "int(1,65535)"
+  peers:
+    - 'match(^(tcp|tls|quic|ws|wss|unix|socks|sockstls)://.+$)'

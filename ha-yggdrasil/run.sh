@@ -1,86 +1,97 @@
 #!/bin/sh
-set -e
+set -eu
+umask 077
 
 CONF_FILE=/data/yggdrasil.conf
 OPTIONS_FILE=/data/options.json
+REGENERATED_MARKER=/data/.regenerate_done
+RUNTIME_CONF=/run/yggdrasil.conf
+IFNAME=ygg0
+CHAIN=YGGDRASIL_FILTER
 
-echo "[yggdrasil] Starte Addon..."
+log() { echo "[yggdrasil] $*"; }
+die() { log "FEHLER: $*"; exit 1; }
 
-# Addon-Option auslesen: darf die Config per Schalter in der UI zurueckgesetzt werden?
-REGENERATE="false"
-if [ -f "${OPTIONS_FILE}" ]; then
-    REGENERATE="$(jq -r '.regenerate_config // false' "${OPTIONS_FILE}" 2>/dev/null || echo false)"
-fi
+log "Starte Addon..."
 
-if [ "${REGENERATE}" = "true" ]; then
-    echo "[yggdrasil] Option 'regenerate_config' ist aktiviert -> bestehende Konfiguration wird verworfen."
-    echo "[yggdrasil] ACHTUNG: Die IPv6-Adresse aendert sich dadurch. Schalte die Option danach wieder aus."
+[ -f "${OPTIONS_FILE}" ] || echo '{}' > "${OPTIONS_FILE}"
+REGENERATE="$(jq -r '.regenerate_config // false' "${OPTIONS_FILE}")"
+ALLOWED_PORT="$(jq -r '.allowed_port // 8123' "${OPTIONS_FILE}")"
+
+# --- Identitaet: wird einmal erzeugt und danach nie wieder ueberschrieben ---
+#
+# Der Marker sorgt dafuer, dass "regenerate_config" pro Einschalten nur EINMAL
+# wirkt, auch wenn die Option danach versehentlich aktiviert bleibt.
+if [ "${REGENERATE}" != "true" ]; then
+    rm -f "${REGENERATED_MARKER}"
+elif [ -e "${REGENERATED_MARKER}" ]; then
+    log "Option 'regenerate_config' ist noch aktiv, wurde aber bereits ausgefuehrt - wird ignoriert."
+else
+    log "Option 'regenerate_config' ist aktiviert -> neue Identitaet, die IPv6-Adresse aendert sich."
     rm -f "${CONF_FILE}"
 fi
 
 if [ ! -s "${CONF_FILE}" ]; then
-    echo "[yggdrasil] Keine bestehende Konfiguration in ${CONF_FILE} gefunden - generiere neue Konfiguration."
-    yggdrasil -genconf > "${CONF_FILE}"
+    log "Keine bestehende Konfiguration in ${CONF_FILE} gefunden - generiere neue Konfiguration."
+    # Erst in eine Temp-Datei, damit bei einem Fehler keine halbe Config liegen bleibt
+    yggdrasil -genconf > "${CONF_FILE}.tmp"
+    mv "${CONF_FILE}.tmp" "${CONF_FILE}"
 else
-    echo "[yggdrasil] Bestehende Konfiguration gefunden, wird beibehalten."
+    log "Bestehende Konfiguration gefunden, wird beibehalten."
 fi
 
-# WICHTIG, DER EIGENTLICHE FIX:
-# "yggdrasil -useconffile ${CONF_FILE} > ${CONF_FILE}" darf NIE so geschrieben werden.
-# Die Shell richtet die ">"-Umleitung ein und leert die Zieldatei, BEVOR yggdrasil
-# ueberhaupt startet und die Datei einliest. yggdrasil bekommt dadurch eine leere
-# Konfiguration, generiert daraus neue Default-Werte (inkl. neuem PrivateKey) und
-# schreibt DAS zurueck - bei jedem einzelnen Neustart. Genau das war die Ursache
-# fuer die sich staendig aendernde IP im Original-Addon.
+if [ "${REGENERATE}" = "true" ]; then
+    touch "${REGENERATED_MARKER}"
+fi
+
+# --- Laufzeit-Konfiguration: Identitaet + Addon-Optionen ---
 #
-# Fix: in eine Temp-Datei schreiben, erst danach atomar ueber die Zieldatei verschieben.
-TMP_FILE="$(mktemp /data/yggdrasil.conf.XXXXXX)"
-yggdrasil -normaliseconf -useconffile "${CONF_FILE}" > "${TMP_FILE}"
+# Der Interface-Name wird fest vorgegeben. Mit dem Standard "auto" vergibt der
+# Kernel das naechste freie tunX - ist tun0 schon belegt (z.B. durch ein VPN),
+# wuerden die Firewall-Regeln am falschen Interface haengen.
+yggdrasil -normaliseconf -json -useconffile "${CONF_FILE}" > "${RUNTIME_CONF}.tmp"
+jq --arg ifname "${IFNAME}" --slurpfile options "${OPTIONS_FILE}" \
+    '.IfName = $ifname | .Peers = (((.Peers // []) + ($options[0].peers // [])) | unique)' \
+    "${RUNTIME_CONF}.tmp" > "${RUNTIME_CONF}"
+rm -f "${RUNTIME_CONF}.tmp"
 
-if [ -s "${TMP_FILE}" ]; then
-    mv "${TMP_FILE}" "${CONF_FILE}"
-else
-    echo "[yggdrasil] WARNUNG: Normalisierung hat eine leere Ausgabe erzeugt."
-    echo "[yggdrasil] Die bestehende Konfiguration wird zur Sicherheit NICHT ueberschrieben."
-    rm -f "${TMP_FILE}"
-fi
-
-echo "[yggdrasil] Yggdrasil IPv6-Adresse (bleibt jetzt dauerhaft erhalten):"
-yggdrasil -address -useconffile "${CONF_FILE}"
+log "Konfigurierte Peers: $(jq '.Peers | length' "${RUNTIME_CONF}")"
+log "Yggdrasil IPv6-Adresse (bleibt dauerhaft erhalten):"
+yggdrasil -address -useconffile "${RUNTIME_CONF}"
 
 # --- Firewall: nur den erlaubten Port ueber Yggdrasil erreichbar machen ---
 #
-# Wegen "host_network: true" teilt sich dieses Addon den Netzwerk-Namespace mit
-# dem gesamten Host. Ohne Einschraenkung waere daher NICHT nur Home Assistant,
-# sondern jeder Dienst des Hosts (mqtt, samba, ssh, ...) ueber die Yggdrasil-IP
-# erreichbar. Diese Regeln beschraenken eingehenden Traffic auf dem virtuellen
-# tun0-Interface (das ist ausschliesslich der Yggdrasil-Overlay-Traffic) auf
-# genau den konfigurierten Port.
+# Wegen "host_network: true" landen die Regeln im Netfilter des HOSTS. Ohne sie
+# waere jeder Dienst des Hosts ueber die Yggdrasil-IP erreichbar.
 #
-# Die Regeln landen im Kernel-Netfilter des HOSTS und ueberleben daher einen
-# Addon-Neustart. Deshalb werden alte Regeln dieses Addons zuerst sauber
-# entfernt, bevor sie neu gesetzt werden - sonst haeufen sich Duplikate an.
-ALLOWED_PORT="8123"
-if [ -f "${OPTIONS_FILE}" ]; then
-    ALLOWED_PORT="$(jq -r '.allowed_port // 8123' "${OPTIONS_FILE}" 2>/dev/null || echo 8123)"
-fi
+# Gefiltert wird in mangle/PREROUTING, also VOR Dockers Portweiterleitung (DNAT).
+# Dadurch gelten die Regeln fuer Host-Dienste (INPUT) und fuer veroeffentlichte
+# Ports anderer Addons (FORWARD) gleichermassen. Regeln nur in INPUT wuerden
+# letztere durchlassen.
+#
+# Schlaegt etwas fehl, startet Yggdrasil NICHT.
 
-echo "[yggdrasil] Setze Firewall: ueber tun0 ist nur Port ${ALLOWED_PORT} (TCP) sowie ICMPv6 erreichbar."
+# Altlast von Version <= 0.1.0 entfernen (hing in INPUT an tun0)
+while ip6tables -D INPUT -i tun0 -j "${CHAIN}" 2>/dev/null; do :; done
+ip6tables -F "${CHAIN}" 2>/dev/null || true
+ip6tables -X "${CHAIN}" 2>/dev/null || true
 
-ip6tables -D INPUT -i tun0 -j YGGDRASIL_FILTER 2>/dev/null || true
-ip6tables -F YGGDRASIL_FILTER 2>/dev/null || true
-ip6tables -X YGGDRASIL_FILTER 2>/dev/null || true
+setup_firewall() {
+    # Regeln eines frueheren Starts entfernen, damit sich nichts aufbaut
+    while ip6tables -t mangle -D PREROUTING -i "${IFNAME}" -j "${CHAIN}" 2>/dev/null; do :; done
+    ip6tables -t mangle -N "${CHAIN}" 2>/dev/null || true
 
-if ip6tables -N YGGDRASIL_FILTER 2>/dev/null; then
-    ip6tables -A YGGDRASIL_FILTER -p icmpv6 -j ACCEPT
-    ip6tables -A YGGDRASIL_FILTER -p tcp --dport "${ALLOWED_PORT}" -j ACCEPT
-    ip6tables -A YGGDRASIL_FILTER -j DROP
-    ip6tables -I INPUT -i tun0 -j YGGDRASIL_FILTER
-    echo "[yggdrasil] Firewall gesetzt."
-else
-    echo "[yggdrasil] WARNUNG: Firewall-Regeln konnten NICHT gesetzt werden (ip6tables fehlgeschlagen)."
-    echo "[yggdrasil] Ueber Yggdrasil sind aktuell ALLE Ports dieses Hosts erreichbar!"
-fi
+    ip6tables -t mangle -F "${CHAIN}" &&
+    # Antworten auf Verbindungen, die von diesem Host ausgehen
+    ip6tables -t mangle -A "${CHAIN}" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN &&
+    ip6tables -t mangle -A "${CHAIN}" -p icmpv6 -j RETURN &&
+    ip6tables -t mangle -A "${CHAIN}" -p tcp --dport "${ALLOWED_PORT}" -j RETURN &&
+    ip6tables -t mangle -A "${CHAIN}" -j DROP &&
+    ip6tables -t mangle -I PREROUTING -i "${IFNAME}" -j "${CHAIN}"
+}
 
-echo "[yggdrasil] Starte Yggdrasil..."
-exec yggdrasil -useconffile "${CONF_FILE}"
+setup_firewall || die "Firewall konnte nicht gesetzt werden. Yggdrasil wird aus Sicherheitsgruenden nicht gestartet."
+log "Firewall gesetzt: ueber ${IFNAME} ist nur Port ${ALLOWED_PORT} (TCP) sowie ICMPv6 erreichbar."
+
+log "Starte Yggdrasil..."
+exec yggdrasil -useconffile "${RUNTIME_CONF}"
