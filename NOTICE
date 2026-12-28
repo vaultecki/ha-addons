@@ -1,0 +1,9 @@
+Home Assistant Add-ons
+Copyright 2026 ecki
+
+Licensed under the Apache License, Version 2.0.
+
+The add-on in "ha-yggdrasil" is based on the Yggdrasil add-on by AveryanAlex
+(https://github.com/averyanalex/ha-addons), licensed under the Apache License,
+Version 2.0. It has been modified: the startup script, Dockerfile, configuration
+and documentation were rewritten and extended.

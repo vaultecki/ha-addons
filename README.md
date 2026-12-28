@@ -23,4 +23,6 @@ Add-on repository for [Home Assistant](https://www.home-assistant.io/).
 
 ## License
 
-[Apache License 2.0](LICENSE)
+Copyright 2026 ecki. Licensed under the [Apache License 2.0](LICENSE), see also
+[NOTICE](NOTICE). Software installed by the add-ons has its own licenses, listed in
+the README of each add-on.

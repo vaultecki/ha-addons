@@ -99,3 +99,27 @@ If you really need a new identity and address, set `regenerate_config` to `true`
 and restart the add-on. This takes effect only once each time it is switched on;
 further restarts keep the new address. To reset again, switch the option off,
 start the add-on, and switch it back on.
+
+## License and credits
+
+Copyright 2026 ecki. Licensed under the
+[Apache License 2.0](https://github.com/vaultecki/ha-addons/blob/main/LICENSE), see
+also [NOTICE](https://github.com/vaultecki/ha-addons/blob/main/NOTICE).
+
+This add-on is based on the
+[Yggdrasil add-on by AveryanAlex](https://github.com/averyanalex/ha-addons)
+(Apache License 2.0) and has been substantially modified.
+
+The license above covers only the files in this repository. When Home Assistant
+builds the image, it downloads third-party software with its own licenses,
+including:
+
+| Software | License |
+|---|---|
+| [Yggdrasil](https://github.com/yggdrasil-network/yggdrasil-go) | LGPL-3.0 with a linking exception |
+| [iptables / ip6tables](https://www.netfilter.org/projects/iptables/) | GPL-2.0-or-later |
+| [jq](https://github.com/jqlang/jq) | MIT |
+| [Home Assistant base image](https://github.com/home-assistant/docker-base) | Apache-2.0, plus the licenses of the packages it contains |
+
+This is an unofficial community project. It is not affiliated with or endorsed by
+the Yggdrasil project or Home Assistant.
