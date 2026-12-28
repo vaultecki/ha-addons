@@ -1,82 +1,101 @@
 # Yggdrasil (persistent)
 
-Verbindet Home Assistant mit dem [Yggdrasil](https://yggdrasil-network.github.io/)
-Overlay-Netzwerk: feste IPv6-Adresse, eingehende Verbindungen, lokale
-Peer-Discovery per Multicast.
+Connects Home Assistant to the [Yggdrasil](https://yggdrasil-network.github.io/)
+overlay network: permanent IPv6 address, inbound connections and local peer
+discovery via multicast.
 
-## Unterschied zum Original-Addon (averyanalex/ha-addons)
+## Difference from the original add-on (averyanalex/ha-addons)
 
-Im Original wurde die Konfigurationsdatei bei **jedem Neustart** faktisch neu
-erzeugt, weil folgende Zeile die Zieldatei leert, bevor yggdrasil sie einliest:
+The original effectively recreated its configuration file on **every restart**,
+because this line empties the target file before yggdrasil reads it:
 
 ```sh
 yggdrasil -normaliseconf -useconffile ${conf_file} > ${conf_file}
 ```
 
-Die Shell setzt die `>`-Umleitung ein, bevor das Programm startet - die Datei
-ist zum Zeitpunkt des Lesens durch yggdrasil bereits leer. yggdrasil generiert
-daraufhin neue Default-Werte (inkl. neuem `PrivateKey`), was die IPv6-Adresse
-bei jedem Neustart aendert.
+The shell sets up the `>` redirection before the program starts, so the file is
+already empty when yggdrasil reads it. yggdrasil then generates new defaults,
+including a new `PrivateKey`, which changes the IPv6 address on every restart.
 
-Dieses Addon schreibt stattdessen in eine temporaere Datei und ersetzt die
-eigentliche Config erst danach atomar per `mv`. Ausserdem nutzt es das fertige
-`yggdrasil`-Paket aus dem Alpine-Repository statt eines eigenen Quellcode-Builds.
+This add-on creates `/data/yggdrasil.conf` once and does not overwrite it
+afterwards. On every start, it combines that file with the add-on options into a
+separate runtime configuration. It also uses the prebuilt `yggdrasil` package
+from the Alpine repository instead of building from source.
 
-## Ersteinrichtung
+## Setup
 
-1. Dieses Verzeichnis als lokales Addon-Repository hinzufuegen (Einstellungen ->
-   Add-ons -> Add-on Store -> Drei-Punkte-Menue -> Repositories) oder direkt
-   nach `/addons/local/yggdrasil_persistent` kopieren.
-2. Addon installieren und starten.
-3. In den Logs erscheint die dauerhafte IPv6-Adresse.
+1. Add `https://github.com/vaultecki/ha-addons` as a repository in the add-on
+   store (three-dot menu → Repositories), or copy the `ha-yggdrasil` directory
+   to `/addons/`.
+2. Install and start the add-on.
+3. The permanent IPv6 address appears in the logs.
+
+## Options
+
+| Option | Default | Description |
+|---|---|---|
+| `allowed_port` | `8123` | The only TCP port reachable over Yggdrasil |
+| `peers` | `[]` | Peers to connect to |
+| `regenerate_config` | `false` | Create a new identity and IPv6 address, see below |
 
 ## Peers
 
-Der offizielle `yggdrasil-go`-Binary unterstuetzt (anders als der im
-Original genutzte Popura-Fork) kein automatisches `-autopeer`. Lokale Geraete
-im selben Netzwerk werden weiterhin automatisch per Multicast gefunden. Fuer
-eine Verbindung zum oeffentlichen Yggdrasil-Netz oeffne `/data/yggdrasil.conf`
-(z.B. ueber den Samba- oder Terminal-Addon) und trage unter `Peers` ein oder
-mehrere Eintraege aus der offiziellen Public-Peer-Liste ein:
-https://publicpeers.neilalexander.dev/
+Devices on the same local network are found automatically via multicast. To
+connect to the public Yggdrasil network, add one or more entries from the
+[public peer list](https://publicpeers.neilalexander.dev/) to the `peers` option
+and restart the add-on:
 
-## Firewall (wichtig!)
+```yaml
+peers:
+  - tls://peer.example.org:443
+  - quic://peer2.example.org:443
+```
 
-Weil dieses Addon mit `host_network: true` läuft, teilt es sich den Netzwerk-Stack
-mit dem gesamten Host. **Ohne zusätzlichen Schutz wäre über deine Yggdrasil-IP
-nicht nur Home Assistant erreichbar, sondern jeder Dienst deines Hosts**
-(MQTT, Samba, SSH, etc. — alles, was irgendein anderes Addon oder HA OS selbst
-auf dem Host offen hat).
+## Firewall (important!)
 
-Deshalb setzt `run.sh` bei jedem Start automatisch `ip6tables`-Regeln, die auf
-dem virtuellen `tun0`-Interface (= der reine Yggdrasil-Overlay-Traffic) nur
-genau einen TCP-Port sowie ICMPv6 (für Ping/Diagnose) durchlassen. Alles
-andere wird verworfen. Der Port ist über die Addon-Option `allowed_port`
-einstellbar (Standard: `8123`, der normale Home-Assistant-Port — passt auch
-für die Android/iOS-App).
+This add-on runs with `host_network: true` and therefore shares the network stack
+of the entire host. Without additional protection, your Yggdrasil address would
+expose not only Home Assistant but every service on your host (MQTT, Samba, SSH,
+etc.).
 
-Die Regeln landen im Netfilter des **Hosts** (nicht nur im Container) und
-werden bei jedem Neustart des Addons zuerst sauber entfernt und neu gesetzt,
-damit sich nichts doppelt aufbaut.
+`run.sh` therefore sets `ip6tables` rules for the Yggdrasil interface `ygg0` on
+every start. Only the following is allowed in:
 
-**Annahme:** Yggdrasil erzeugt sein TUN-Interface standardmäßig als `tun0`.
-Falls du in der Konfiguration `IfName` manuell geändert hast oder aus anderem
-Grund ein anderes Interface entsteht, musst du `tun0` in `run.sh` entsprechend
-anpassen (zu sehen in den Addon-Logs nach der Zeile `Interface name: ...`).
+- new connections to exactly one TCP port, set with the `allowed_port` option
+  (the default `8123` also works for the Android and iOS apps)
+- ICMPv6 (ping and diagnostics)
+- replies to connections opened by your host
 
-Falls du zusätzliche Ports brauchst (z.B. für weitere Dienste), kannst du in
-`run.sh` weitere `ip6tables -A YGGDRASIL_FILTER -p tcp --dport ... -j ACCEPT`
-Zeilen ergänzen.
+Everything else is dropped, including ports that other add-ons publish through
+Docker. If the rules cannot be set, Yggdrasil does not start.
 
-## Konfiguration zuruecksetzen
+The rules live in the netfilter of the **host**, not just in the container, and
+are replaced on every start so that they do not pile up. The interface name is
+fixed; an `IfName` in the configuration file is ignored.
 
-Falls du wirklich eine neue Identitaet/IP brauchst: Addon-Option
-`regenerate_config` auf `true` setzen, Addon neu starten, danach die Option
-wieder auf `false` setzen (sonst wird bei jedem weiteren Neustart eine neue
-IP erzeugt).
+## Security
 
-## Sicherheitshinweis
+The allowed port (Home Assistant itself by default) is reachable by everyone on
+the Yggdrasil network. Use strong passwords and preferably two-factor
+authentication.
 
-Alle Ports von Home Assistant sind fuer jeden im Yggdrasil-Netz erreichbar.
-Verwende starke Passwoerter bzw. schuetze den Zugriff zusaetzlich (z.B. ueber
-Home Assistants eingebaute IP-Filter/Trusted-Networks-Konfiguration).
+## Backups contain the private key
+
+**Home Assistant backups of this add-on include `/data/yggdrasil.conf` and with
+it your Yggdrasil private key.** This is intentional: it lets you keep the same
+IPv6 address after restoring a backup.
+
+Anyone who has this key can impersonate your node on the Yggdrasil network and
+take over its IPv6 address. The key alone does not grant access to Home Assistant.
+
+- Encrypt your backups and store the encryption key separately.
+- If an unprotected backup may have been exposed, create a new identity with
+  `regenerate_config`. Your IPv6 address will change.
+- Restoring a backup made before that brings the old key back.
+
+## Resetting the identity
+
+If you really need a new identity and address, set `regenerate_config` to `true`
+and restart the add-on. This takes effect only once each time it is switched on;
+further restarts keep the new address. To reset again, switch the option off,
+start the add-on, and switch it back on.

@@ -1,11 +1,12 @@
 name: "Yggdrasil (persistent)"
-version: "0.1.0"
+version: "0.2.0"
+# Do NOT change the slug again: HA treats that as a new add-on with an empty /data (= new IP)
 slug: ha_yggdrasil
 description: >-
-  Verbindet Home Assistant mit dem Yggdrasil-Overlay-Netzwerk (feste IPv6-Adresse,
-  eingehende Verbindungen, lokale Peer-Discovery). Im Unterschied zum Original wird
-  die Konfiguration inkl. privatem Schluessel dauerhaft in /data gespeichert und
-  ueberlebt Neustarts und Updates, sodass sich die IP nicht mehr aendert.
+  Connects Home Assistant to the Yggdrasil overlay network (permanent IPv6 address,
+  inbound connections, local peer discovery). Unlike the original, the configuration
+  including the private key is stored persistently in /data and survives restarts
+  and updates, so the IP address no longer changes.
 url: "https://github.com/yggdrasil-network/yggdrasil-go"
 arch:
   - aarch64
@@ -22,6 +23,9 @@ privileged:
 options:
   regenerate_config: false
   allowed_port: 8123
+  peers: []
 schema:
   regenerate_config: bool
   allowed_port: "int(1,65535)"
+  peers:
+    - 'match(^(tcp|tls|quic|ws|wss|unix|socks|sockstls)://.+$)'
