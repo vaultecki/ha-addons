@@ -1,19 +1,19 @@
-# Multi-Arch-Image (amd64 + aarch64), daher ist keine build.yaml mehr noetig
+# Multi-arch image (amd64 + aarch64), so no build.yaml is needed
 FROM ghcr.io/home-assistant/base:3.24
 
-# jq: Addon-Optionen auslesen und Laufzeit-Konfiguration bauen
-# ip6tables: Firewall fuer das Yggdrasil-Interface
+# jq: read the add-on options and build the runtime configuration
+# ip6tables: firewall for the Yggdrasil interface
 RUN apk add --no-cache jq ip6tables
 
-# yggdrasil kommt aus dem Alpine-3.25-Repo: 3.24 liefert nur 0.5.13, erst ab
-# 0.5.14 sind Abstuerze durch manipulierte Pakete behoben. Das Paket haengt nur
-# von musl ab. Sobald es base:3.25 gibt, kann "--repository" entfallen.
+# yggdrasil comes from the Alpine 3.25 repo: 3.24 only ships 0.5.13, but crashes
+# caused by malformed packets are fixed only in 0.5.14 and later. The package
+# depends only on musl. Once base:3.25 exists, "--repository" can be dropped.
 #
-# WICHTIG: --no-scripts, weil das Post-Install-Skript des yggdrasil-Pakets per
-# modprobe versucht, das tun-Kernelmodul zu laden. Das schlaegt in JEDER
-# Docker-Build-Umgebung fehl (kein Zugriff auf den Host-Kernel) und wuerde den
-# Build sonst immer abbrechen. Zur Laufzeit ist das irrelevant, da /dev/net/tun
-# bereits ueber "devices:" in config.yaml bereitgestellt wird.
+# IMPORTANT: --no-scripts, because the package's post-install script tries to
+# load the tun kernel module with modprobe. That fails in ANY Docker build
+# environment (no access to the host kernel) and would abort the build. It does
+# not matter at runtime, since /dev/net/tun is provided via "devices:" in
+# config.yaml.
 RUN apk add --no-cache --no-scripts \
     --repository=https://dl-cdn.alpinelinux.org/alpine/v3.25/community \
     "yggdrasil>=0.5.14"

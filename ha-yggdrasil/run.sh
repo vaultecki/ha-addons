@@ -10,79 +10,78 @@ IFNAME=ygg0
 CHAIN=YGGDRASIL_FILTER
 
 log() { echo "[yggdrasil] $*"; }
-die() { log "FEHLER: $*"; exit 1; }
+die() { log "ERROR: $*"; exit 1; }
 
-log "Starte Addon..."
+log "Starting add-on..."
 
 [ -f "${OPTIONS_FILE}" ] || echo '{}' > "${OPTIONS_FILE}"
 REGENERATE="$(jq -r '.regenerate_config // false' "${OPTIONS_FILE}")"
 ALLOWED_PORT="$(jq -r '.allowed_port // 8123' "${OPTIONS_FILE}")"
 
-# --- Identitaet: wird einmal erzeugt und danach nie wieder ueberschrieben ---
+# --- Identity: created once and never overwritten afterwards ---
 #
-# Der Marker sorgt dafuer, dass "regenerate_config" pro Einschalten nur EINMAL
-# wirkt, auch wenn die Option danach versehentlich aktiviert bleibt.
+# The marker makes "regenerate_config" take effect only ONCE each time it is
+# switched on, even if the option is left enabled by mistake.
 if [ "${REGENERATE}" != "true" ]; then
     rm -f "${REGENERATED_MARKER}"
 elif [ -e "${REGENERATED_MARKER}" ]; then
-    log "Option 'regenerate_config' ist noch aktiv, wurde aber bereits ausgefuehrt - wird ignoriert."
+    log "Option 'regenerate_config' is still enabled but has already been applied - ignoring it."
 else
-    log "Option 'regenerate_config' ist aktiviert -> neue Identitaet, die IPv6-Adresse aendert sich."
+    log "Option 'regenerate_config' is enabled -> creating a new identity, the IPv6 address will change."
     rm -f "${CONF_FILE}"
 fi
 
 if [ ! -s "${CONF_FILE}" ]; then
-    log "Keine bestehende Konfiguration in ${CONF_FILE} gefunden - generiere neue Konfiguration."
-    # Erst in eine Temp-Datei, damit bei einem Fehler keine halbe Config liegen bleibt
+    log "No existing configuration found in ${CONF_FILE} - generating a new one."
+    # Write to a temp file first so that a failure does not leave a partial config
     yggdrasil -genconf > "${CONF_FILE}.tmp"
     mv "${CONF_FILE}.tmp" "${CONF_FILE}"
 else
-    log "Bestehende Konfiguration gefunden, wird beibehalten."
+    log "Existing configuration found, keeping it."
 fi
 
 if [ "${REGENERATE}" = "true" ]; then
     touch "${REGENERATED_MARKER}"
 fi
 
-# --- Laufzeit-Konfiguration: Identitaet + Addon-Optionen ---
+# --- Runtime configuration: identity + add-on options ---
 #
-# Der Interface-Name wird fest vorgegeben. Mit dem Standard "auto" vergibt der
-# Kernel das naechste freie tunX - ist tun0 schon belegt (z.B. durch ein VPN),
-# wuerden die Firewall-Regeln am falschen Interface haengen.
+# The interface name is fixed. With the default "auto", the kernel assigns the
+# next free tunX - if tun0 is already taken (e.g. by a VPN), the firewall rules
+# would be attached to the wrong interface.
 yggdrasil -normaliseconf -json -useconffile "${CONF_FILE}" > "${RUNTIME_CONF}.tmp"
 jq --arg ifname "${IFNAME}" --slurpfile options "${OPTIONS_FILE}" \
     '.IfName = $ifname | .Peers = (((.Peers // []) + ($options[0].peers // [])) | unique)' \
     "${RUNTIME_CONF}.tmp" > "${RUNTIME_CONF}"
 rm -f "${RUNTIME_CONF}.tmp"
 
-log "Konfigurierte Peers: $(jq '.Peers | length' "${RUNTIME_CONF}")"
-log "Yggdrasil IPv6-Adresse (bleibt dauerhaft erhalten):"
+log "Configured peers: $(jq '.Peers | length' "${RUNTIME_CONF}")"
+log "Yggdrasil IPv6 address (permanent):"
 yggdrasil -address -useconffile "${RUNTIME_CONF}"
 
-# --- Firewall: nur den erlaubten Port ueber Yggdrasil erreichbar machen ---
+# --- Firewall: expose only the allowed port over Yggdrasil ---
 #
-# Wegen "host_network: true" landen die Regeln im Netfilter des HOSTS. Ohne sie
-# waere jeder Dienst des Hosts ueber die Yggdrasil-IP erreichbar.
+# Because of "host_network: true", the rules end up in the netfilter of the HOST.
+# Without them, every service on the host would be reachable via the Yggdrasil IP.
 #
-# Gefiltert wird in mangle/PREROUTING, also VOR Dockers Portweiterleitung (DNAT).
-# Dadurch gelten die Regeln fuer Host-Dienste (INPUT) und fuer veroeffentlichte
-# Ports anderer Addons (FORWARD) gleichermassen. Regeln nur in INPUT wuerden
-# letztere durchlassen.
+# Filtering happens in mangle/PREROUTING, i.e. BEFORE Docker's port forwarding
+# (DNAT). The rules therefore cover both host services (INPUT) and ports
+# published by other add-ons (FORWARD). Rules in INPUT alone would miss the latter.
 #
-# Schlaegt etwas fehl, startet Yggdrasil NICHT.
+# If anything fails, Yggdrasil is NOT started.
 
-# Altlast von Version <= 0.1.0 entfernen (hing in INPUT an tun0)
+# Remove leftovers from version <= 0.1.0 (attached to tun0 in INPUT)
 while ip6tables -D INPUT -i tun0 -j "${CHAIN}" 2>/dev/null; do :; done
 ip6tables -F "${CHAIN}" 2>/dev/null || true
 ip6tables -X "${CHAIN}" 2>/dev/null || true
 
 setup_firewall() {
-    # Regeln eines frueheren Starts entfernen, damit sich nichts aufbaut
+    # Remove rules from a previous start so that they do not pile up
     while ip6tables -t mangle -D PREROUTING -i "${IFNAME}" -j "${CHAIN}" 2>/dev/null; do :; done
     ip6tables -t mangle -N "${CHAIN}" 2>/dev/null || true
 
     ip6tables -t mangle -F "${CHAIN}" &&
-    # Antworten auf Verbindungen, die von diesem Host ausgehen
+    # Replies to connections opened by this host
     ip6tables -t mangle -A "${CHAIN}" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN &&
     ip6tables -t mangle -A "${CHAIN}" -p icmpv6 -j RETURN &&
     ip6tables -t mangle -A "${CHAIN}" -p tcp --dport "${ALLOWED_PORT}" -j RETURN &&
@@ -90,8 +89,8 @@ setup_firewall() {
     ip6tables -t mangle -I PREROUTING -i "${IFNAME}" -j "${CHAIN}"
 }
 
-setup_firewall || die "Firewall konnte nicht gesetzt werden. Yggdrasil wird aus Sicherheitsgruenden nicht gestartet."
-log "Firewall gesetzt: ueber ${IFNAME} ist nur Port ${ALLOWED_PORT} (TCP) sowie ICMPv6 erreichbar."
+setup_firewall || die "Could not set up the firewall. Yggdrasil is not started for security reasons."
+log "Firewall set: only port ${ALLOWED_PORT} (TCP) and ICMPv6 are reachable via ${IFNAME}."
 
-log "Starte Yggdrasil..."
+log "Starting Yggdrasil..."
 exec yggdrasil -useconffile "${RUNTIME_CONF}"
